@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { BookOpen, Settings, Smartphone, Store, X } from 'lucide-react';
+import { BookOpen, Settings, Smartphone, Store, Trophy, X } from 'lucide-react';
 import { db, DEFAULT_GITHUB_REPO } from './db/LocalDB';
 import { useResolvedTheme, getThemeStyles } from './utils/theme';
 import { DEFAULT_BOOK_SOURCES, fetchBookCatalog, importCatalogBook } from './utils/bookCatalog';
@@ -10,6 +10,13 @@ import { ExternalBrowserPrompt } from './components/ExternalBrowserPrompt';
 import { SettingsScreen } from './components/SettingsScreen';
 import { Notification } from './components/Notification';
 import { ReaderTutorial } from './components/ReaderTutorial';
+import {
+  BOOK_FINISH_POINTS,
+  DAILY_NEW_WORD_GOAL,
+  DAILY_NEW_WORD_POINTS,
+  DAILY_READING_GOAL_SECONDS,
+  getLocalDateKey,
+} from './utils/dailyGoal';
 
 const READER_TUTORIAL_KEY = 'lute-reader-tutorial-complete';
 const APP_OPENED_KEY = 'lute-app-opened';
@@ -61,6 +68,12 @@ export default function App() {
   const [currentScreen, setCurrentScreen] = useState('books');
   const [activeBookId, setActiveBookId] = useState(null);
   const [settings, setSettings] = useState(null);
+  const settingsRef = useRef(null);
+  const [dailyGoalProgress, setDailyGoalProgress] = useState({
+    date: '',
+    seconds: 0,
+    awardedDate: '',
+  });
   const [wordsDb, setWordsDb] = useState({});
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [showInstallReminder, setShowInstallReminder] = useState(false);
@@ -75,6 +88,8 @@ export default function App() {
   const [isInstalledPwa, setIsInstalledPwa] = useState(installEnvironment.isStandalone);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [notification, setNotification] = useState(null);
+  const [dailyGoalReward, setDailyGoalReward] = useState(null);
+  const goalRewardTimeoutRef = useRef(null);
   const [linkCopied, setLinkCopied] = useState(false);
   const [forceBrowserPrompt, setForceBrowserPrompt] = useState(false);
   const [hasSeenReaderTutorial, setHasSeenReaderTutorial] = useState(() => {
@@ -102,6 +117,135 @@ export default function App() {
     setNotification({ message, type });
   }, []);
   const dismissNotification = useCallback(() => setNotification(null), []);
+  const saveSettings = useCallback(async (updated) => {
+    const current = settingsRef.current || {};
+    const saved = {
+      ...updated,
+      readingPoints: current.readingPoints ?? updated.readingPoints ?? 0,
+      dailyGoalDate: current.dailyGoalDate ?? updated.dailyGoalDate ?? '',
+      dailyReadingSeconds: current.dailyReadingSeconds ?? updated.dailyReadingSeconds ?? 0,
+      dailyGoalAwardedDate: current.dailyGoalAwardedDate ?? updated.dailyGoalAwardedDate ?? '',
+      dailyMarkedWordKeys: current.dailyMarkedWordKeys ?? updated.dailyMarkedWordKeys ?? [],
+      dailyWordGoalAwardedDate: current.dailyWordGoalAwardedDate ?? updated.dailyWordGoalAwardedDate ?? '',
+      rewardedBookIds: current.rewardedBookIds ?? updated.rewardedBookIds ?? [],
+    };
+    settingsRef.current = saved;
+    setSettings(saved);
+    await db.saveSettings(saved);
+  }, []);
+  const showPointReward = useCallback((points) => {
+    setDailyGoalReward({ id: Date.now(), points });
+    window.clearTimeout(goalRewardTimeoutRef.current);
+    goalRewardTimeoutRef.current = window.setTimeout(() => setDailyGoalReward(null), 2800);
+  }, []);
+  const saveDailyReadingProgress = useCallback((secondsRead, date) => {
+    const current = settingsRef.current;
+    if (!current) return;
+    const sameDay = current.dailyGoalDate === date;
+    const dailyReadingSeconds = sameDay
+      ? Math.max(current.dailyReadingSeconds || 0, secondsRead)
+      : secondsRead;
+    const updated = {
+      ...current,
+      dailyGoalDate: date,
+      dailyReadingSeconds,
+      dailyMarkedWordKeys: sameDay ? current.dailyMarkedWordKeys || [] : [],
+    };
+    settingsRef.current = updated;
+    setDailyGoalProgress({
+      date,
+      seconds: dailyReadingSeconds,
+      awardedDate: updated.dailyGoalAwardedDate || '',
+    });
+    db.saveSettings(updated).catch((error) => {
+      console.warn('Could not save daily reading progress:', error);
+    });
+  }, []);
+  const awardDailyReadingPoint = useCallback((date) => {
+    const current = settingsRef.current;
+    if (!current || current.dailyGoalAwardedDate === date) return;
+
+    const sameDay = current.dailyGoalDate === date;
+    const updated = {
+      ...current,
+      dailyGoalDate: date,
+      dailyReadingSeconds: sameDay
+        ? Math.max(current.dailyReadingSeconds || 0, DAILY_READING_GOAL_SECONDS)
+        : DAILY_READING_GOAL_SECONDS,
+      dailyMarkedWordKeys: sameDay ? current.dailyMarkedWordKeys || [] : [],
+      dailyGoalAwardedDate: date,
+      readingPoints: (Number.isSafeInteger(current.readingPoints) ? current.readingPoints : 0) + 1,
+    };
+    settingsRef.current = updated;
+    setDailyGoalProgress({
+      date,
+      seconds: updated.dailyReadingSeconds,
+      awardedDate: date,
+    });
+    setSettings(updated);
+    db.saveSettings(updated).catch((error) => {
+      console.warn('Could not save reading score:', error);
+    });
+
+    showPointReward(1);
+  }, [showPointReward]);
+  const recordDailyNewWord = useCallback((wordKey) => {
+    const current = settingsRef.current;
+    if (!current) return;
+    const date = getLocalDateKey();
+    if (current.dailyWordGoalAwardedDate === date) return;
+
+    const sameDay = current.dailyGoalDate === date;
+    const markedWordKeys = sameDay && Array.isArray(current.dailyMarkedWordKeys)
+      ? current.dailyMarkedWordKeys
+      : [];
+    if (markedWordKeys.includes(wordKey)) return;
+
+    const nextMarkedWordKeys = [...markedWordKeys, wordKey].slice(0, DAILY_NEW_WORD_GOAL);
+    const reachedWordGoal = nextMarkedWordKeys.length >= DAILY_NEW_WORD_GOAL;
+    const updated = {
+      ...current,
+      dailyGoalDate: date,
+      dailyReadingSeconds: sameDay ? current.dailyReadingSeconds || 0 : 0,
+      dailyMarkedWordKeys: nextMarkedWordKeys,
+      readingPoints: reachedWordGoal
+        ? (Number.isSafeInteger(current.readingPoints) ? current.readingPoints : 0) + DAILY_NEW_WORD_POINTS
+        : current.readingPoints || 0,
+      dailyWordGoalAwardedDate: reachedWordGoal ? date : current.dailyWordGoalAwardedDate || '',
+    };
+    settingsRef.current = updated;
+    setDailyGoalProgress({
+      date,
+      seconds: updated.dailyReadingSeconds,
+      awardedDate: updated.dailyGoalAwardedDate || '',
+    });
+    if (reachedWordGoal) {
+      setSettings(updated);
+      showPointReward(DAILY_NEW_WORD_POINTS);
+    }
+    db.saveSettings(updated).catch((error) => {
+      console.warn('Could not save daily word progress:', error);
+    });
+  }, [showPointReward]);
+  const awardBookFinish = useCallback((bookId) => {
+    const current = settingsRef.current;
+    if (!current) return;
+    const id = String(bookId);
+    const rewardedBookIds = Array.isArray(current.rewardedBookIds) ? current.rewardedBookIds : [];
+    if (rewardedBookIds.includes(id)) return;
+
+    const updated = {
+      ...current,
+      readingPoints: (Number.isSafeInteger(current.readingPoints) ? current.readingPoints : 0) + BOOK_FINISH_POINTS,
+      rewardedBookIds: [...rewardedBookIds, id],
+    };
+    settingsRef.current = updated;
+    setSettings(updated);
+    db.saveSettings(updated).catch((error) => {
+      console.warn('Could not save book completion score:', error);
+    });
+    showPointReward(BOOK_FINISH_POINTS);
+  }, [showPointReward]);
   const openInBrowserHref = typeof window === 'undefined'
     ? ''
     : installEnvironment.isAndroid
@@ -173,7 +317,35 @@ export default function App() {
         if (!isMounted) return;
         try {
           const savedSettings = await db.getSettings();
-          if (isMounted) setSettings(savedSettings);
+          const today = getLocalDateKey();
+          const normalizedSettings = {
+            ...savedSettings,
+            readingPoints: Number.isSafeInteger(savedSettings.readingPoints) && savedSettings.readingPoints >= 0
+              ? savedSettings.readingPoints
+              : 0,
+            dailyGoalDate: today,
+            dailyReadingSeconds: savedSettings.dailyGoalDate === today
+              ? Math.max(0, Math.floor(Number(savedSettings.dailyReadingSeconds) || 0))
+              : 0,
+            dailyGoalAwardedDate: savedSettings.dailyGoalAwardedDate || '',
+            dailyMarkedWordKeys: savedSettings.dailyGoalDate === today
+              && Array.isArray(savedSettings.dailyMarkedWordKeys)
+              ? savedSettings.dailyMarkedWordKeys.slice(0, DAILY_NEW_WORD_GOAL)
+              : [],
+            dailyWordGoalAwardedDate: savedSettings.dailyWordGoalAwardedDate || '',
+            rewardedBookIds: Array.isArray(savedSettings.rewardedBookIds)
+              ? savedSettings.rewardedBookIds.map(String)
+              : [],
+          };
+          if (isMounted) {
+            settingsRef.current = normalizedSettings;
+            setDailyGoalProgress({
+              date: today,
+              seconds: normalizedSettings.dailyReadingSeconds,
+              awardedDate: normalizedSettings.dailyGoalAwardedDate,
+            });
+            setSettings(normalizedSettings);
+          }
           const savedWords = await db.getAllWords();
           if (isMounted) setWordsDb(savedWords);
         } catch (err) {
@@ -183,7 +355,7 @@ export default function App() {
       .catch((err) => {
         console.warn("Unhandled DB error safely caught:", err);
         if (isMounted) {
-          setSettings({
+          const fallbackSettings = {
             key: 'user_config',
             username: '',
             readerTheme: 'system',
@@ -193,8 +365,22 @@ export default function App() {
             bookSources: DEFAULT_BOOK_SOURCES,
             enableSync: false,
             isLoggedIn: false,
-            syncApiUrl: 'https://api.example.com/lute/sync'
+            syncApiUrl: 'https://api.example.com/lute/sync',
+            readingPoints: 0,
+            dailyGoalDate: getLocalDateKey(),
+            dailyReadingSeconds: 0,
+            dailyGoalAwardedDate: '',
+            dailyMarkedWordKeys: [],
+            dailyWordGoalAwardedDate: '',
+            rewardedBookIds: [],
+          };
+          settingsRef.current = fallbackSettings;
+          setDailyGoalProgress({
+            date: fallbackSettings.dailyGoalDate,
+            seconds: fallbackSettings.dailyReadingSeconds,
+            awardedDate: fallbackSettings.dailyGoalAwardedDate,
           });
+          setSettings(fallbackSettings);
         }
       });
 
@@ -236,6 +422,10 @@ export default function App() {
       window.removeEventListener('offline', handleOffline);
       displayModeQueries.forEach((query) => query.removeEventListener('change', handleDisplayModeChange));
     };
+  }, []);
+
+  useEffect(() => () => {
+    window.clearTimeout(goalRewardTimeoutRef.current);
   }, []);
 
   useEffect(() => {
@@ -284,10 +474,13 @@ export default function App() {
   }, [settings, notify]);
 
   const updateWordStatus = async (text, status, translation) => {
-    const wordObj = { text: text.toLowerCase(), status, translation, updatedAt: new Date().toISOString() };
+    const wordKey = text.toLowerCase();
+    const wasUnmarked = !wordsDb[wordKey]?.status;
+    const wordObj = { text: wordKey, status, translation, updatedAt: new Date().toISOString() };
     const updated = { ...wordsDb, [wordObj.text]: wordObj };
     setWordsDb(updated);
     await db.saveWord(wordObj);
+    if (wasUnmarked && [1, 2, 3, 4].includes(status)) recordDailyNewWord(wordKey);
   };
 
   const exportDatabase = async () => {
@@ -451,10 +644,7 @@ export default function App() {
             themeStyles={themeStyles}
             onNotify={notify}
             onBookAdded={handleStoreBookAdded}
-            onSaveSettings={async (updated) => {
-              setSettings(updated);
-              await db.saveSettings(updated);
-            }}
+            onSaveSettings={saveSettings}
           />
         )}
         
@@ -469,6 +659,13 @@ export default function App() {
               setCurrentScreen('books');
             }}
             onRequireExternalBrowser={() => setForceBrowserPrompt(true)}
+            dailyReadingSeconds={dailyGoalProgress.date === getLocalDateKey()
+              ? dailyGoalProgress.seconds
+              : 0}
+            hasEarnedDailyGoal={dailyGoalProgress.awardedDate === getLocalDateKey()}
+            onDailyReadingProgress={saveDailyReadingProgress}
+            onDailyGoalReached={awardDailyReadingPoint}
+            onBookFinished={awardBookFinish}
             themeStyles={themeStyles}
           />
         )}
@@ -477,10 +674,7 @@ export default function App() {
           <SettingsScreen 
             settings={settings} 
             onNotify={notify}
-            onSaveSettings={async (updated) => {
-              setSettings(updated);
-              await db.saveSettings(updated);
-            }}
+            onSaveSettings={saveSettings}
             onExport={exportDatabase}
             deferredPrompt={deferredPrompt}
             isInstalledPwa={isInstalledPwa}
@@ -491,6 +685,25 @@ export default function App() {
           />
         )}
       </main>
+
+      {dailyGoalReward && (
+        <div
+          key={dailyGoalReward.id}
+          role="status"
+          aria-live="polite"
+          className={`daily-goal-reward fixed right-3 top-1/3 z-40 flex items-center gap-2 rounded-md border-2 px-3 py-2 shadow-xl ${
+            dailyGoalReward.points >= BOOK_FINISH_POINTS
+              ? 'border-emerald-300 bg-emerald-950 text-emerald-200'
+              : 'border-amber-400 bg-zinc-950 text-amber-300'
+          }`}
+        >
+          <Trophy className="h-5 w-5" aria-hidden="true" />
+          <span className="text-xl font-black tracking-tight">+{dailyGoalReward.points}</span>
+          <span className="sr-only">
+            {dailyGoalReward.points} {dailyGoalReward.points === 1 ? 'point' : 'points'} earned.
+          </span>
+        </div>
+      )}
 
       <Notification notification={notification} onDismiss={dismissNotification} />
 

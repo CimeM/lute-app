@@ -118,6 +118,10 @@ html.dark {
   animation: library-new-book-pulse 900ms ease-out 1 both;
 }
 
+.daily-goal-reward {
+  animation: daily-goal-reward 2.8s ease-out both;
+}
+
 @keyframes reader-page-enter {
   from { opacity: 0.7; transform: translateY(5px); }
   to { opacity: 1; transform: translateY(0); }
@@ -169,6 +173,12 @@ html.dark {
   100% { opacity: 0; transform: scale(1.16); }
 }
 
+@keyframes daily-goal-reward {
+  0% { opacity: 0; transform: translateX(24px) rotate(3deg) scale(0.85); }
+  12%, 76% { opacity: 1; transform: translateX(0) rotate(3deg) scale(1); }
+  100% { opacity: 0; transform: translateX(24px) rotate(3deg) scale(0.9); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .reader-page-enter,
   .reader-title-track.is-overflowing,
@@ -182,6 +192,10 @@ html.dark {
   }
 
   .library-new-book-pulse::after {
+    animation: none;
+  }
+
+  .daily-goal-reward {
     animation: none;
   }
 }

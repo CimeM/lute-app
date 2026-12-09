@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { ArrowLeft, ChevronLeft, ChevronRight, Pause, Play, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, Pause, Play, X } from 'lucide-react';
 import { marked } from 'marked';
 import { db } from '../db/LocalDB';
 import { chunkTextIntoPagesAsync, splitTextPageInHalf } from '../utils/epubParser';
 import { getReaderBackgroundStyles } from '../utils/theme';
+import { DAILY_READING_GOAL_SECONDS, getLocalDateKey } from '../utils/dailyGoal';
 
 const splitMarkdownTableRow = (line) => {
   let row = line.trim();
@@ -30,7 +31,19 @@ const splitMarkdownTableRow = (line) => {
 const isMarkdownTableSeparator = (line) =>
   line.includes('|') && splitMarkdownTableRow(line).every((cell) => /^:?-{3,}:?$/.test(cell));
 
-export function BookReaderScreen({ bookId, wordsDb, onUpdateWord, settings, onBack, themeStyles }) {
+export function BookReaderScreen({
+  bookId,
+  wordsDb,
+  onUpdateWord,
+  settings,
+  dailyReadingSeconds = 0,
+  hasEarnedDailyGoal = false,
+  onDailyReadingProgress,
+  onDailyGoalReached,
+  onBookFinished,
+  onBack,
+  themeStyles,
+}) {
   const [book, setBook] = useState(null);
   const [pages, setPages] = useState([]);
   const [isPreparing, setIsPreparing] = useState(true);
@@ -52,6 +65,7 @@ export function BookReaderScreen({ bookId, wordsDb, onUpdateWord, settings, onBa
   const titleTrackRef = useRef(null);
   const titleTextRef = useRef(null);
   const speechUtteranceRef = useRef(null);
+  const finishRequestRef = useRef(false);
   const canSpeakWords = typeof window !== 'undefined'
     && typeof window.speechSynthesis?.speak === 'function'
     && typeof window.SpeechSynthesisUtterance === 'function';
@@ -59,6 +73,77 @@ export function BookReaderScreen({ bookId, wordsDb, onUpdateWord, settings, onBa
     speechUtteranceRef.current = null;
     window.speechSynthesis?.cancel();
   }, []);
+
+  useEffect(() => {
+    if (isPreparing || loadError) return undefined;
+
+    let readingDate = getLocalDateKey();
+    let secondsRead = dailyReadingSeconds;
+    let hasEarnedGoal = hasEarnedDailyGoal;
+    let lastTick = Date.now();
+    let lastReportedSeconds = secondsRead;
+    let lastReportedAt = Date.now();
+
+    const reportProgress = (force = false) => {
+      if (secondsRead !== lastReportedSeconds
+        && (force || Date.now() - lastReportedAt >= 15_000)) {
+        lastReportedSeconds = secondsRead;
+        lastReportedAt = Date.now();
+        onDailyReadingProgress?.(secondsRead, readingDate);
+      }
+    };
+
+    const timerId = window.setInterval(() => {
+      const now = Date.now();
+      const today = getLocalDateKey();
+      if (today !== readingDate) {
+        readingDate = today;
+        secondsRead = 0;
+        hasEarnedGoal = false;
+        lastReportedSeconds = 0;
+        lastReportedAt = now;
+        onDailyReadingProgress?.(secondsRead, readingDate);
+      }
+
+      if (document.visibilityState !== 'visible') {
+        lastTick = now;
+        return;
+      }
+
+      const elapsedSeconds = Math.floor((now - lastTick) / 1000);
+      lastTick = now;
+      if (elapsedSeconds <= 0) return;
+
+      secondsRead += Math.min(elapsedSeconds, 2);
+      reportProgress();
+
+      if (!hasEarnedGoal && secondsRead >= DAILY_READING_GOAL_SECONDS) {
+        hasEarnedGoal = true;
+        lastReportedSeconds = secondsRead;
+        lastReportedAt = Date.now();
+        onDailyReadingProgress?.(secondsRead, readingDate);
+        onDailyGoalReached?.(readingDate);
+      }
+    }, 1000);
+
+    const handleVisibilityChange = () => {
+      lastTick = Date.now();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      reportProgress(true);
+    };
+  }, [
+    isPreparing,
+    loadError,
+    dailyReadingSeconds,
+    hasEarnedDailyGoal,
+    onDailyReadingProgress,
+    onDailyGoalReached,
+  ]);
 
   useEffect(() => {
     const viewport = titleViewportRef.current;
@@ -92,11 +177,13 @@ export function BookReaderScreen({ bookId, wordsDb, onUpdateWord, settings, onBa
     setLoadError('');
     setBook(null);
     setPages([]);
+    finishRequestRef.current = false;
 
     db.getBook(bookId).then(async (data) => {
       if (!data) throw new Error('This book could not be found in the local library.');
       if (cancelled) return;
 
+      finishRequestRef.current = Boolean(data.completedAt);
       setBook(data);
       setCurrentPage(data.currentPage || 0);
       const preparedPages = await chunkTextIntoPagesAsync(data.content || '', 100, (progress) => {
@@ -241,6 +328,21 @@ export function BookReaderScreen({ bookId, wordsDb, onUpdateWord, settings, onBa
 
   const handlePrevPage = () => {
     if (currentPage > 0) saveProgress(currentPage - 1);
+  };
+
+  const finishBook = async () => {
+    if (!book || book.completedAt || finishRequestRef.current) return;
+    finishRequestRef.current = true;
+    const completedBook = { ...book, completedAt: new Date().toISOString() };
+    setBook(completedBook);
+    try {
+      await db.saveBook(completedBook);
+      onBookFinished?.(book.id);
+    } catch (error) {
+      finishRequestRef.current = false;
+      setBook(book);
+      console.error('Could not save book completion:', error);
+    }
   };
 
   const playSelectedWord = () => {
@@ -503,16 +605,32 @@ export function BookReaderScreen({ bookId, wordsDb, onUpdateWord, settings, onBa
           <span className="min-w-[3rem] text-center text-[10px] font-mono tabular-nums text-zinc-500" aria-live="polite">
             {currentPage + 1}/{totalPages}
           </span>
-          <button
-            type="button"
-            onClick={handleNextPage}
-            disabled={currentPage >= totalPages - 1}
-            aria-label="Next page"
-            title="Next page"
-            className="rounded-md p-1 transition hover:bg-zinc-800/20 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
+          {currentPage >= totalPages - 1
+            ? book.completedAt
+              ? <span className="flex items-center gap-1 px-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400"><Check className="h-4 w-4" /> Done</span>
+              : (
+                <button
+                  type="button"
+                  onClick={finishBook}
+                  aria-label="Finish book and earn 5 points"
+                  title="Finish book and earn 5 points"
+                  className="flex items-center gap-1 rounded-md bg-amber-500 px-2 py-1 text-[10px] font-semibold text-zinc-950 transition hover:bg-amber-400 active:scale-95"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Finish
+                </button>
+              )
+            : (
+              <button
+                type="button"
+                onClick={handleNextPage}
+                aria-label="Next page"
+                title="Next page"
+                className="rounded-md p-1 transition hover:bg-zinc-800/20 active:scale-95"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            )}
         </div>
 
         {/* Font Controls */}

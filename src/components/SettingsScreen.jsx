@@ -66,6 +66,19 @@ export function SettingsScreen({ settings, onSaveSettings, onNotify, onExport, o
         <h2 className="text-xl font-bold">Settings</h2>
       </div>
 
+      <section className="flex items-center justify-between rounded-md border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-950/30">
+        <div>
+          <h3 className="text-sm font-semibold">Reading score</h3>
+          <p className="text-xs text-zinc-600 dark:text-zinc-400">
+            Daily rewards: read 5 minutes (+1 point), mark 15 new words (+1 point), and finish a book (+5 points).
+          </p>
+        </div>
+        <p className="text-xl font-bold text-amber-700 dark:text-amber-400" aria-label={`${settings?.readingPoints || 0} reading points`}>
+          {settings?.readingPoints || 0}
+          <span className="ml-1 text-xs font-medium">pts</span>
+        </p>
+      </section>
+
       <section className="space-y-3 border-b border-zinc-200 pb-4 dark:border-zinc-800">
         <label htmlFor="reader-theme" className="block text-sm font-semibold text-zinc-700 dark:text-zinc-300">
           App theme

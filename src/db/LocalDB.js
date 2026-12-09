@@ -240,7 +240,14 @@ export class LocalDB {
       bookSources: [{ id: 'built-in', name: 'Built-in books', url: 'builtin', enabled: true }],
       enableSync: false,
       isLoggedIn: false,
-      syncApiUrl: 'https://api.example.com/lute/sync'
+      syncApiUrl: 'https://api.example.com/lute/sync',
+      readingPoints: 0,
+      dailyGoalDate: '',
+      dailyReadingSeconds: 0,
+      dailyGoalAwardedDate: '',
+      dailyMarkedWordKeys: [],
+      dailyWordGoalAwardedDate: '',
+      rewardedBookIds: [],
     };
 
     try {
